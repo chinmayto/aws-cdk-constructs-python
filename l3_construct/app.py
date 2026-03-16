@@ -4,6 +4,7 @@ We define a custom `LambdaApiService` construct that bundles Lambda +
 API Gateway + CloudWatch Logs into a single, reusable building block.
 """
 
+from dataclasses import dataclass, field
 import aws_cdk as cdk
 from aws_cdk import (
     Stack,
@@ -17,27 +18,15 @@ from aws_cdk import (
 from constructs import Construct
 
 
-# ── Custom L3 Construct ───────────────────────────────────────────────────────
-
+@dataclass
 class LambdaApiServiceProps:
     """Typed props for the LambdaApiService construct."""
-
-    def __init__(
-        self,
-        *,
-        function_name: str,
-        handler_code: str,
-        api_name: str,
-        path: str = "hello",
-        log_retention: logs.RetentionDays = logs.RetentionDays.ONE_WEEK,
-        timeout: Duration = Duration.seconds(10),
-    ):
-        self.function_name = function_name
-        self.handler_code = handler_code
-        self.api_name = api_name
-        self.path = path
-        self.log_retention = log_retention
-        self.timeout = timeout
+    function_name: str
+    handler_code: str
+    api_name: str
+    path: str = "hello"
+    log_retention: logs.RetentionDays = field(default=logs.RetentionDays.ONE_WEEK)
+    timeout: Duration = field(default_factory=lambda: Duration.seconds(10))
 
 
 class LambdaApiService(Construct):
@@ -57,16 +46,15 @@ class LambdaApiService(Construct):
     def __init__(self, scope: Construct, id: str, *, props: LambdaApiServiceProps):
         super().__init__(scope, id)
 
-        # Lambda log group
+        log_kwargs = dict(retention=props.log_retention, removal_policy=RemovalPolicy.DESTROY)
+
         lambda_log_group = logs.LogGroup(
             self, "LambdaLogs",
             log_group_name=f"/aws/lambda/{props.function_name}",
-            retention=props.log_retention,
-            removal_policy=RemovalPolicy.DESTROY,
+            **log_kwargs,
         )
 
-        # Lambda function
-        self._function = _lambda.Function(
+        self.function = _lambda.Function(
             self, "Function",
             function_name=props.function_name,
             runtime=_lambda.Runtime.PYTHON_3_12,
@@ -76,16 +64,13 @@ class LambdaApiService(Construct):
             log_group=lambda_log_group,
         )
 
-        # API Gateway log group
         apigw_log_group = logs.LogGroup(
             self, "ApiGwLogs",
             log_group_name=f"/aws/apigateway/{props.function_name}",
-            retention=props.log_retention,
-            removal_policy=RemovalPolicy.DESTROY,
+            **log_kwargs,
         )
 
-        # REST API
-        self._api = apigw.RestApi(
+        self.api = apigw.RestApi(
             self, "Api",
             rest_api_name=props.api_name,
             deploy_options=apigw.StageOptions(
@@ -107,16 +92,12 @@ class LambdaApiService(Construct):
             ),
         )
 
-        resource = self._api.root.add_resource(props.path)
-        resource.add_method("GET", apigw.LambdaIntegration(self._function))
+        self.api.root.add_resource(props.path).add_method(
+            "GET", apigw.LambdaIntegration(self.function)
+        )
 
-        # Public surface
-        self.endpoint_url: str = f"{self._api.url}{props.path}"
-        self.function = self._function
-        self.api = self._api
+        self.endpoint_url: str = f"{self.api.url}{props.path}"
 
-
-# ── Stack using the L3 construct ──────────────────────────────────────────────
 
 HANDLER_CODE = (
     "import json\n"
@@ -134,22 +115,16 @@ class L3HelloWorldStack(Stack):
     def __init__(self, scope: Construct, id: str, **kwargs):
         super().__init__(scope, id, **kwargs)
 
-        # One line to get a fully observable Lambda API — that's the L3 power.
         service = LambdaApiService(
             self, "HelloService",
             props=LambdaApiServiceProps(
                 function_name="l3-hello-world",
                 handler_code=HANDLER_CODE,
                 api_name="l3-hello-world-api",
-                path="hello",
             ),
         )
 
-        CfnOutput(
-            self, "ApiUrl",
-            value=service.endpoint_url,
-            description="L3 Hello World endpoint",
-        )
+        CfnOutput(self, "ApiUrl", value=service.endpoint_url, description="L3 Hello World endpoint")
 
 
 app = cdk.App()

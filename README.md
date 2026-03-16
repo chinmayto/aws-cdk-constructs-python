@@ -1,10 +1,42 @@
 # AWS CDK Constructs Explained: L1, L2, and L3 with Python
 
-If you've ever looked at AWS CDK code and wondered why some stacks are 200 lines and others are 20, the answer is usually *which level of construct* the author chose. This post walks through all three levels using the same real-world example: a simple REST API backed by Lambda, with CloudWatch Logs for both.
+If you've ever looked at two CDK stacks doing the same thing and wondered why one is 200 lines and the other is 20, the answer is almost always *which level of construct* the author chose. This post breaks down all three levels — L1, L2, and L3 — using a consistent real-world example so you can see exactly what each abstraction buys you.
 
 ---
 
-## The Architecture
+## Background: What Is AWS CDK?
+
+The AWS Cloud Development Kit (CDK) is an open-source framework that lets you define cloud infrastructure using familiar programming languages — Python, TypeScript, Java, and more. Under the hood, CDK synthesizes your code into AWS CloudFormation templates, which are then used to provision resources.
+
+The key advantage over raw CloudFormation YAML is that you get the full power of a programming language: loops, conditionals, type checking, reusable classes, and IDE support. Instead of copying and pasting 300 lines of YAML every time you need a Lambda function, you write a Python class once and reuse it everywhere.
+
+CDK apps are organized around three concepts:
+
+- **App** — the root of your CDK application
+- **Stack** — maps to a CloudFormation stack; a unit of deployment
+- **Construct** — the building block. Everything in CDK is a construct.
+
+---
+
+## What Are CDK Constructs?
+
+Constructs are the core abstraction in CDK. Every resource you define — a Lambda function, an S3 bucket, an API Gateway — is a construct. They form a tree: your App contains Stacks, Stacks contain constructs, and constructs can contain other constructs.
+
+CDK ships with three levels of constructs, each offering a different trade-off between control and convenience:
+
+| Level | Class prefix | What it represents | Boilerplate |
+|-------|-------------|-------------------|-------------|
+| L1 | `Cfn*` | Raw CloudFormation resource, 1:1 mapping | Maximum |
+| L2 | e.g. `Function`, `RestApi` | Curated resource with defaults and helpers | Medium |
+| L3 | Custom class or `aws-solutions-constructs` | Opinionated, reusable multi-resource pattern | Minimum |
+
+Understanding when to use each level is one of the most practical skills you can develop as a CDK user.
+
+---
+
+## The Example: A Hello World API
+
+To make the comparison concrete, we'll build the same thing three times — once per construct level:
 
 ```
 Client ──HTTPS GET /hello──► API Gateway ──invoke──► Lambda
@@ -14,28 +46,32 @@ Client ──HTTPS GET /hello──► API Gateway ──invoke──► Lambda
                              CloudWatch             CloudWatch
 ```
 
+A REST API with a single `GET /hello` endpoint, backed by a Lambda function, with CloudWatch Logs capturing both API Gateway access logs and Lambda execution logs.
+
 ---
 
-## What Are CDK Constructs?
+## Prerequisites
 
-CDK constructs are the building blocks of your infrastructure. They come in three flavors:
-
-| Level | Class prefix | Abstraction | Boilerplate |
-|-------|-------------|-------------|-------------|
-| L1    | `Cfn*`      | Raw CloudFormation resource | Maximum |
-| L2    | e.g. `Function`, `RestApi` | Opinionated defaults + helpers | Medium |
-| L3    | Custom / `aws-solutions-constructs` | Reusable patterns | Minimum |
+Install the required packages
+```bash
+pip install -r requirements.txt
+```
 
 ---
 
 ## L1 — Raw CloudFormation Wrappers
 
-L1 constructs map 1:1 to CloudFormation resources. Every property you'd write in a YAML template, you write here in Python. Nothing is assumed.
+L1 constructs are the lowest level. Every class is prefixed with `Cfn` (short for CloudFormation) and maps directly to a CloudFormation resource type. If a property exists in CloudFormation, it exists on the L1 construct — nothing more, nothing less.
 
-**When to use it:** When you need a property that L2 doesn't expose yet, or when you're migrating an existing CloudFormation template.
+Working with L1 feels a lot like writing CloudFormation YAML, just in Python. You are responsible for everything: IAM roles, resource dependencies, Lambda invoke permissions, deployment ordering.
+
+**When to reach for L1:**
+- A property you need isn't exposed by the L2 construct yet
+- You're migrating an existing CloudFormation template to CDK
+- You need precise control over every resource attribute
 
 ```python
-# You manually create the IAM role...
+# Every piece is explicit — IAM role, log group, function, permissions...
 lambda_role = iam.CfnRole(
     self, "LambdaRole",
     assume_role_policy_document={
@@ -51,17 +87,14 @@ lambda_role = iam.CfnRole(
     ],
 )
 
-# ...the log group...
 lambda_log_group = CfnLogGroup(
     self, "LambdaLogGroup",
     log_group_name="/aws/lambda/l1-hello-world",
     retention_in_days=7,
 )
 
-# ...the function itself...
 lambda_fn = CfnFunction(
     self, "HelloFunction",
-    function_name="l1-hello-world",
     runtime="python3.12",
     handler="index.handler",
     role=lambda_role.attr_arn,
@@ -71,8 +104,9 @@ lambda_fn = CfnFunction(
         log_format="JSON",
     ),
 )
+lambda_fn.add_dependency(lambda_log_group)  # you manage ordering manually
 
-# ...and every API Gateway piece by hand.
+# API Gateway — every piece by hand
 rest_api = CfnRestApi(self, "HelloApi", name="l1-hello-world-api")
 hello_resource = CfnResource(
     self, "HelloResource",
@@ -80,40 +114,39 @@ hello_resource = CfnResource(
     parent_id=rest_api.attr_root_resource_id,
     path_part="hello",
 )
-# + CfnMethod, CfnDeployment, CfnStage, CfnPermission...
+# + CfnMethod, CfnDeployment, CfnStage, CfnPermission, CfnAccount...
 ```
 
 Full code: [`l1_construct/app.py`](l1_construct/app.py)
 
-**Pros:** Full control, no magic.  
-**Cons:** Verbose. You own every IAM permission, every dependency, every `add_dependency()` call.
+**Pros:** Total control. No hidden behavior. Great for auditing exactly what gets deployed.  
+**Cons:** Extremely verbose. You own every IAM permission, every `add_dependency()`, every `Fn.sub()` for ARN construction. Easy to miss something.
 
 ---
 
 ## L2 — Curated Constructs with Defaults
 
-L2 constructs are what most CDK users reach for day-to-day. CDK handles IAM roles, Lambda permissions, and log group linking automatically. You focus on *what* you want, not *how* to wire it.
+L2 constructs are the sweet spot for most CDK users. They wrap L1 constructs with sensible defaults, helper methods, and automatic wiring. CDK generates IAM roles, adds Lambda invoke permissions, links log groups, and creates deployments — all without you asking.
+
+The mental model shifts from "how do I configure this resource" to "what do I want this resource to do."
+
+**When to reach for L2:**
+- Day-to-day infrastructure work (this should be your default)
+- You want secure defaults without writing boilerplate
+- You want IDE autocomplete and type safety on resource props
 
 ```python
-# Log group — explicit so we control retention
-lambda_log_group = logs.LogGroup(
-    self, "LambdaLogGroup",
-    log_group_name="/aws/lambda/l2-hello-world",
-    retention=logs.RetentionDays.ONE_WEEK,
-    removal_policy=RemovalPolicy.DESTROY,
-)
-
-# Lambda — CDK creates the execution role automatically
+# CDK creates the execution role automatically
 hello_fn = _lambda.Function(
     self, "HelloFunction",
     runtime=_lambda.Runtime.PYTHON_3_12,
     handler="index.handler",
     code=_lambda.Code.from_inline("..."),
     timeout=Duration.seconds(10),
-    log_group=lambda_log_group,
+    log_group=lambda_log_group,   # just pass the log group, CDK links it
 )
 
-# API Gateway — deployment + stage created automatically
+# LambdaIntegration automatically adds the resource-based policy
 api = apigw.RestApi(
     self, "HelloApi",
     deploy_options=apigw.StageOptions(
@@ -122,24 +155,29 @@ api = apigw.RestApi(
         logging_level=apigw.MethodLoggingLevel.INFO,
     ),
 )
-
-# LambdaIntegration adds the resource-based policy automatically
 hello_resource = api.root.add_resource("hello")
 hello_resource.add_method("GET", apigw.LambdaIntegration(hello_fn))
 ```
 
 Full code: [`l2_construct/app.py`](l2_construct/app.py)
 
-**Pros:** Dramatically less code. Secure defaults. IDE autocomplete on typed props.  
-**Cons:** Occasionally you hit a property that isn't exposed yet and have to escape to L1 via `.node.default_child`.
+**Pros:** Dramatically less code. Secure defaults. Typed props with IDE support. Handles the boring stuff.  
+**Cons:** Occasionally a property isn't exposed yet. When that happens, you escape to L1 via `.node.default_child` — a bit awkward but workable.
 
 ---
 
 ## L3 — Reusable Patterns
 
-L3 constructs are L2 constructs composed into a higher-level, opinionated pattern. You build them yourself (or use `aws-solutions-constructs`). The idea: encode your team's standards once, reuse everywhere.
+L3 constructs are where CDK really shines for teams. They're custom constructs you build by composing L2 constructs into a higher-level, opinionated pattern. The goal is to encode your team's standards — logging, security, tagging, naming conventions — once, and reuse them everywhere.
 
-Here we build a `LambdaApiService` construct that bundles Lambda + API Gateway + CloudWatch Logs into a single unit:
+Think of L3 as your internal infrastructure library. Instead of every developer wiring up Lambda + API Gateway + CloudWatch from scratch, they instantiate your `LambdaApiService` and get all of that for free.
+
+AWS also ships a set of official L3 patterns via the [AWS Solutions Constructs](https://docs.aws.amazon.com/solutions/latest/constructs/welcome.html) library — pre-built, well-architected combinations like `aws-apigateway-lambda` or `aws-lambda-dynamodb`.
+
+**When to reach for L3:**
+- You find yourself copy-pasting the same L2 pattern across multiple stacks
+- You want to enforce team standards (logging, retention, tagging) in one place
+- You're building a platform that other teams consume
 
 ```python
 class LambdaApiService(Construct):
@@ -147,44 +185,32 @@ class LambdaApiService(Construct):
     One construct = Lambda + API Gateway + CloudWatch Logs.
     All wiring is internal. Consumers just pass props.
     """
-
     def __init__(self, scope: Construct, id: str, *, props: LambdaApiServiceProps):
         super().__init__(scope, id)
 
-        # Lambda log group
+        # All the L2 wiring happens here, once, for everyone
         lambda_log_group = logs.LogGroup(self, "LambdaLogs", ...)
+        self._function = _lambda.Function(self, "Function", log_group=lambda_log_group, ...)
 
-        # Lambda function
-        self._function = _lambda.Function(
-            self, "Function",
-            log_group=lambda_log_group,
-            ...
-        )
-
-        # API Gateway with access logging
         apigw_log_group = logs.LogGroup(self, "ApiGwLogs", ...)
-        self._api = apigw.RestApi(
-            self, "Api",
-            deploy_options=apigw.StageOptions(
-                access_log_destination=apigw.LogGroupLogDestination(apigw_log_group),
-                ...
-            ),
-        )
+        self._api = apigw.RestApi(self, "Api", deploy_options=apigw.StageOptions(
+            access_log_destination=apigw.LogGroupLogDestination(apigw_log_group), ...
+        ))
 
         resource = self._api.root.add_resource(props.path)
         resource.add_method("GET", apigw.LambdaIntegration(self._function))
 
-        # Public surface area
         self.endpoint_url = f"{self._api.url}{props.path}"
 ```
 
-Now using it in a stack is trivial:
+Using it in a stack becomes trivial:
 
 ```python
 class L3HelloWorldStack(Stack):
     def __init__(self, scope: Construct, id: str, **kwargs):
         super().__init__(scope, id, **kwargs)
 
+        # One line gets you Lambda + API GW + CloudWatch, fully wired
         service = LambdaApiService(
             self, "HelloService",
             props=LambdaApiServiceProps(
@@ -194,30 +220,38 @@ class L3HelloWorldStack(Stack):
                 path="hello",
             ),
         )
-
         CfnOutput(self, "ApiUrl", value=service.endpoint_url)
 ```
 
 Full code: [`l3_construct/app.py`](l3_construct/app.py)
 
-**Pros:** Maximum reuse. New services get logging, IAM, and API Gateway for free. Enforce team standards in one place.  
-**Cons:** Upfront investment to design the construct well. Over-abstraction can hide important details.
+**Pros:** Maximum reuse. New services inherit logging, IAM, and API Gateway automatically. Standards enforced at the construct level, not by convention.  
+**Cons:** Upfront design investment. Over-abstraction can hide details that matter. Needs versioning if shared across teams.
+
+---
+
+## Side-by-Side Comparison
+
+| | L1 | L2 | L3 |
+|---|---|---|---|
+| Lines of code (this example) | ~130 | ~60 | ~40 stack + ~60 construct |
+| IAM roles | Manual | Auto-generated | Auto-generated |
+| Lambda permissions | Manual `CfnPermission` | `LambdaIntegration` handles it | Encapsulated |
+| Log group linking | Manual `add_dependency` | `log_group=` prop | Encapsulated |
+| Reusability | None | Low | High |
+| Escape hatch needed | Never | Rarely | Rarely |
+| Best for | Migration / edge cases | Day-to-day work | Platform / shared libraries |
 
 ---
 
 ## Deploying
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-
 # Bootstrap your AWS account (once per account/region)
+# Run from inside any of the construct folders
+cd l2_construct
 cdk bootstrap
-
-# Deploy whichever level you want
-cd l1_construct && cdk deploy
-cd l2_construct && cdk deploy
-cd l3_construct && cdk deploy
+cdk deploy
 ```
 
 Test the endpoint:
@@ -228,32 +262,43 @@ curl https://<api-id>.execute-api.<region>.amazonaws.com/prod/hello
 ```
 
 Check logs in CloudWatch:
-- Lambda: `/aws/lambda/l2-hello-world`
-- API Gateway: `/aws/apigateway/l2-hello-world`
+- Lambda logs: `/aws/lambda/l2-hello-world`
+- API Gateway logs: `/aws/apigateway/l2-hello-world`
 
 ---
 
-## Side-by-Side Comparison
+## Cleanup
 
-| | L1 | L2 | L3 |
-|---|---|---|---|
-| Lines of code (this example) | ~130 | ~60 | ~40 (stack) + ~60 (construct) |
-| IAM roles | Manual | Auto-generated | Auto-generated |
-| Lambda permissions | Manual `CfnPermission` | `LambdaIntegration` handles it | Encapsulated in construct |
-| Log group linking | Manual `add_dependency` | `log_group=` prop | Encapsulated in construct |
-| Reusability | None | Low | High |
-| Escape hatch needed | Never | Rarely | Rarely |
+To avoid ongoing charges, destroy the stacks when you're done:
 
----
+```bash
+cd l1_construct && cdk destroy
+cd l2_construct && cdk destroy
+cd l3_construct && cdk destroy
+```
 
-## Key Takeaway
+CDK will prompt for confirmation before deleting. 
 
-- Reach for **L2** by default — it's the sweet spot of control vs. convenience.
-- Drop to **L1** only when L2 doesn't expose a property you need.
-- Build **L3** when you find yourself copy-pasting the same L2 pattern across stacks.
-
-The CDK docs call this the "construct library" model for a reason: you're building reusable infrastructure components, not just templates.
+> Note: The CDK bootstrap stack (`CDKToolkit`) is not removed by `cdk destroy`. You can delete it manually from the CloudFormation console if you no longer need CDK in that account/region.
 
 ---
 
-*All code in this post is available in the companion repo. Happy deploying.*
+## Conclusion
+
+CDK constructs aren't a hierarchy where L3 is always better — they're tools for different situations. L1 gives you the full CloudFormation surface area with no magic. L2 handles the 80% case cleanly with sensible defaults. L3 is where you invest once and multiply the value across your entire team.
+
+A practical rule of thumb: start with L2, drop to L1 when you hit a wall, and promote repeated L2 patterns into L3 constructs when you find yourself copy-pasting. That progression naturally leads to a clean, maintainable infrastructure codebase.
+
+The real power of CDK isn't any single construct level — it's that all three levels compose together seamlessly in the same stack.
+
+---
+
+## References
+
+- GitHub repo with all code from this post: [github.com/your-username/aws-cdk-constructs-python](https://github.com/your-username/aws-cdk-constructs-python)
+- [AWS CDK Developer Guide](https://docs.aws.amazon.com/cdk/v2/guide/home.html)
+- [AWS CDK Python API Reference](https://docs.aws.amazon.com/cdk/api/v2/python/index.html)
+- [AWS CDK Construct Library](https://constructs.dev)
+- [AWS Solutions Constructs](https://docs.aws.amazon.com/solutions/latest/constructs/welcome.html) — official L3 patterns
+- [CDK Patterns](https://cdkpatterns.com) — community-contributed patterns
+

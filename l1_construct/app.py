@@ -3,14 +3,10 @@ L1 Constructs — CloudFormation resource wrappers (CfnXxx classes).
 You control every property explicitly. Verbose but maximum control.
 """
 
+import json
 import aws_cdk as cdk
-from aws_cdk import (
-    Stack,
-    aws_iam as iam,
-    aws_logs as logs,
-)
-from aws_cdk import CfnOutput
-from aws_cdk.aws_lambda import CfnFunction
+from aws_cdk import Stack, CfnOutput, aws_iam as iam
+from aws_cdk.aws_lambda import CfnFunction, CfnPermission
 from aws_cdk.aws_apigateway import (
     CfnRestApi,
     CfnResource,
@@ -20,8 +16,27 @@ from aws_cdk.aws_apigateway import (
     CfnAccount,
 )
 from aws_cdk.aws_logs import CfnLogGroup
-import json
 from constructs import Construct
+
+HANDLER_CODE = "\n".join([
+    "import json",
+    "def handler(event, context):",
+    "    print('Received event:', json.dumps(event))",
+    "    return {",
+    "        'statusCode': 200,",
+    "        'headers': {'Content-Type': 'application/json'},",
+    "        'body': json.dumps({'message': 'Hello from L1 construct!'}),",
+    "    }",
+])
+
+ACCESS_LOG_FORMAT = json.dumps({
+    "requestId": "$context.requestId",
+    "ip": "$context.identity.sourceIp",
+    "httpMethod": "$context.httpMethod",
+    "path": "$context.path",
+    "status": "$context.status",
+    "responseLength": "$context.responseLength",
+})
 
 
 class L1HelloWorldStack(Stack):
@@ -58,18 +73,7 @@ class L1HelloWorldStack(Stack):
             runtime="python3.12",
             handler="index.handler",
             role=lambda_role.attr_arn,
-            code=CfnFunction.CodeProperty(
-                zip_file="\n".join([
-                    "import json",
-                    "def handler(event, context):",
-                    "    print('Received event:', json.dumps(event))",
-                    "    return {",
-                    "        'statusCode': 200,",
-                    "        'headers': {'Content-Type': 'application/json'},",
-                    "        'body': json.dumps({'message': 'Hello from L1 construct!'}),",
-                    "    }",
-                ])
-            ),
+            code=CfnFunction.CodeProperty(zip_file=HANDLER_CODE),
             logging_config=CfnFunction.LoggingConfigProperty(
                 log_group=lambda_log_group.log_group_name,
                 log_format="JSON",
@@ -107,12 +111,8 @@ class L1HelloWorldStack(Stack):
         )
 
         # ── REST API ─────────────────────────────────────────────────────────
-        rest_api = CfnRestApi(
-            self, "HelloApi",
-            name="l1-hello-world-api",
-        )
+        rest_api = CfnRestApi(self, "HelloApi", name="l1-hello-world-api")
 
-        # /hello resource
         hello_resource = CfnResource(
             self, "HelloResource",
             rest_api_id=rest_api.ref,
@@ -120,8 +120,8 @@ class L1HelloWorldStack(Stack):
             path_part="hello",
         )
 
-        # Lambda permission so API GW can invoke the function
-        lambda_permission = cdk.aws_lambda.CfnPermission(
+        # Allow API GW to invoke the Lambda function
+        CfnPermission(
             self, "LambdaPermission",
             action="lambda:InvokeFunction",
             function_name=lambda_fn.attr_arn,
@@ -149,29 +149,19 @@ class L1HelloWorldStack(Stack):
             ),
         )
 
-        # Deployment
-        deployment = CfnDeployment(
-            self, "ApiDeployment",
-            rest_api_id=rest_api.ref,
-        )
+        # Deployment — must depend on the method being defined first
+        deployment = CfnDeployment(self, "ApiDeployment", rest_api_id=rest_api.ref)
         deployment.add_dependency(get_method)
 
-        # Stage with access logging enabled
-        stage = CfnStage(
+        # Stage with access logging and execution metrics
+        CfnStage(
             self, "ApiStage",
             rest_api_id=rest_api.ref,
             deployment_id=deployment.ref,
             stage_name="prod",
             access_log_setting=CfnStage.AccessLogSettingProperty(
                 destination_arn=apigw_log_group.attr_arn,
-                format=json.dumps({
-                    "requestId": "$context.requestId",
-                    "ip": "$context.identity.sourceIp",
-                    "httpMethod": "$context.httpMethod",
-                    "path": "$context.path",
-                    "status": "$context.status",
-                    "responseLength": "$context.responseLength",
-                }),
+                format=ACCESS_LOG_FORMAT,
             ),
             method_settings=[CfnStage.MethodSettingProperty(
                 http_method="*",
@@ -182,7 +172,7 @@ class L1HelloWorldStack(Stack):
             )],
         )
 
-        # ── Outputs ───────────────────────────────────────────────────────────
+        # ── Output ────────────────────────────────────────────────────────────
         CfnOutput(
             self, "ApiUrl",
             value=cdk.Fn.sub(
