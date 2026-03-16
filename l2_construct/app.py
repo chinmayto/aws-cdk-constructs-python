@@ -21,8 +21,8 @@ HANDLER_CODE = (
     "    print('Received event:', json.dumps(event))\n"
     "    return {\n"
     "        'statusCode': 200,\n"
-    "        'headers': {'Content-Type': 'application/json'},\n"
-    "        'body': json.dumps({'message': 'Hello from L2 construct!'}),\n"
+    "        'headers': {'Content-Type': 'text/plain'},\n"
+    "        'body': 'Hello from L2 construct!',\n"
     "    }\n"
 )
 

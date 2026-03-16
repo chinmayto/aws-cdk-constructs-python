@@ -38,13 +38,7 @@ Understanding when to use each level is one of the most practical skills you can
 
 To make the comparison concrete, we'll build the same thing three times — once per construct level:
 
-```
-Client ──HTTPS GET /hello──► API Gateway ──invoke──► Lambda
-                                  │                      │
-                             Access Logs            Execution Logs
-                                  │                      │
-                             CloudWatch             CloudWatch
-```
+![alt text](/images/architecture.png)
 
 A REST API with a single `GET /hello` endpoint, backed by a Lambda function, with CloudWatch Logs capturing both API Gateway access logs and Lambda execution logs.
 
@@ -117,8 +111,6 @@ hello_resource = CfnResource(
 # + CfnMethod, CfnDeployment, CfnStage, CfnPermission, CfnAccount...
 ```
 
-Full code: [`l1_construct/app.py`](l1_construct/app.py)
-
 **Pros:** Total control. No hidden behavior. Great for auditing exactly what gets deployed.  
 **Cons:** Extremely verbose. You own every IAM permission, every `add_dependency()`, every `Fn.sub()` for ARN construction. Easy to miss something.
 
@@ -159,7 +151,6 @@ hello_resource = api.root.add_resource("hello")
 hello_resource.add_method("GET", apigw.LambdaIntegration(hello_fn))
 ```
 
-Full code: [`l2_construct/app.py`](l2_construct/app.py)
 
 **Pros:** Dramatically less code. Secure defaults. Typed props with IDE support. Handles the boring stuff.  
 **Cons:** Occasionally a property isn't exposed yet. When that happens, you escape to L1 via `.node.default_child` — a bit awkward but workable.
@@ -223,7 +214,6 @@ class L3HelloWorldStack(Stack):
         CfnOutput(self, "ApiUrl", value=service.endpoint_url)
 ```
 
-Full code: [`l3_construct/app.py`](l3_construct/app.py)
 
 **Pros:** Maximum reuse. New services inherit logging, IAM, and API Gateway automatically. Standards enforced at the construct level, not by convention.  
 **Cons:** Upfront design investment. Over-abstraction can hide details that matter. Needs versioning if shared across teams.
@@ -249,17 +239,24 @@ Full code: [`l3_construct/app.py`](l3_construct/app.py)
 ```bash
 # Bootstrap your AWS account (once per account/region)
 # Run from inside any of the construct folders
-cd l2_construct
-cdk bootstrap
-cdk deploy
+cd l2_construct $&& cdk bootstrap
+# Deploy the constructs
+cd l1_construct && cdk deploy
+cd l2_construct && cdk deploy
+cd l3_construct && cdk deploy
 ```
 
 Test the endpoint:
 
-```bash
-curl https://<api-id>.execute-api.<region>.amazonaws.com/prod/hello
-# {"message": "Hello from L2 construct!"}
-```
+L1 Construct:
+![alt text](/images/l1_construct.png)
+
+L2 Construct:
+![alt text](/images/l2_construct.png)
+
+L3 Construct:
+![alt text](/images/l3_construct.png)
+
 
 Check logs in CloudWatch:
 - Lambda logs: `/aws/lambda/l2-hello-world`
@@ -295,8 +292,7 @@ The real power of CDK isn't any single construct level — it's that all three l
 
 ## References
 
-- GitHub repo with all code from this post: [github.com/your-username/aws-cdk-constructs-python](https://github.com/your-username/aws-cdk-constructs-python)
-- [AWS CDK Developer Guide](https://docs.aws.amazon.com/cdk/v2/guide/home.html)
+- GitHub repo with all code from this post: https://github.com/chinmayto/aws-cdk-constructs-python
 - [AWS CDK Python API Reference](https://docs.aws.amazon.com/cdk/api/v2/python/index.html)
 - [AWS CDK Construct Library](https://constructs.dev)
 - [AWS Solutions Constructs](https://docs.aws.amazon.com/solutions/latest/constructs/welcome.html) — official L3 patterns
